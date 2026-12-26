@@ -1,0 +1,123 @@
+name: Android CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Test and build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and CMake
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests and assemble debug APK
+        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-desktop:
+    name: Linux desktop build (enabled when desktop target exists)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      has_desktop: ${{ steps.detect.outputs.has_desktop }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Detect desktop module
+        id: detect
+        shell: bash
+        run: |
+          if [[ -f desktopApp/build.gradle.kts || -f linuxApp/build.gradle.kts ]]; then
+            echo "has_desktop=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_desktop=false" >> "$GITHUB_OUTPUT"
+            echo "No Linux desktop module exists yet; Android remains the only implemented target."
+          fi
+
+      - name: Set up JDK 17
+        if: ${{ steps.detect.outputs.has_desktop == 'true' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Linux desktop build dependencies
+        if: ${{ steps.detect.outputs.has_desktop == 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \\
+            build-essential pkg-config libx11-dev libxext-dev libxrender-dev \\
+            libxtst-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev \\
+            libasound2-dev libfontconfig1-dev
+
+      - name: Set up Gradle
+        if: ${{ steps.detect.outputs.has_desktop == 'true' }}
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        if: ${{ steps.detect.outputs.has_desktop == 'true' }}
+        run: chmod +x ./gradlew
+
+      - name: Build Linux desktop packages
+        if: ${{ steps.detect.outputs.has_desktop == 'true' }}
+        run: |
+          if ./gradlew tasks --all | grep -q 'packageReleaseDeb'; then
+            ./gradlew --no-daemon packageReleaseDeb
+          elif ./gradlew tasks --all | grep -q 'packageReleaseDistributionForCurrentOS'; then
+            ./gradlew --no-daemon packageReleaseDistributionForCurrentOS
+          else
+            echo 'Desktop module exists, but no supported Linux packaging task was found.'
+            exit 1
+          fi
+
+      - name: Upload Linux desktop artifacts
+        if: ${{ steps.detect.outputs.has_desktop == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-package
+          path: |
+            **/build/compose/binaries/main-release/deb/*.deb
+            **/build/compose/binaries/main-release/appimage/*.AppImage
+            **/build/compose/binaries/main-release/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
