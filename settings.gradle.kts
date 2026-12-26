@@ -31,4 +31,8 @@ plugins {
 }
 
 rootProject.name = "Obsidian"
-include(":app")
+// Allow building the desktop target on machines without an Android SDK.
+if (System.getenv("NIGHT_SHOT_DESKTOP_ONLY") != "true") {
+    include(":app")
+}
+include(":desktopApp")
